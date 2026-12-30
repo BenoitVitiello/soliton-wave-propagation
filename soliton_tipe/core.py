@@ -1,307 +1,201 @@
-"""Scalar optical NLSE and first-order split-step Fourier propagation.
+"""Paramètres de la fibre, impulsions et méthode de Fourier à pas fractionné."""
 
-Convention: A has units sqrt(W), and the carrier is exp(-i*omega0*T).
-The optical transform is Ahat(f) = integral A(T)*exp(+i*2*pi*f*T) dT.
-Thus A=exp(-i*2*pi*f0*T) has both a spectral peak and instantaneous
-frequency at +f0.
-
-    dA/dz = -alpha_p*A/2 - i*beta2*A_TT/2 + i*gamma*|A|**2*A
-
-Propagation uses full Kerr then full linear steps (Lie splitting, order 1),
-with periodic time boundaries. This module has no plotting or file effects.
-"""
-
-from dataclasses import dataclass
-from numbers import Real
 import numpy as np
+from scipy.fftpack import fft, ifft, fftshift, ifftshift, fftfreq
 
 
-def _positive_int(value, name):
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, (int, np.integer))
-        or value < 1
-    ):
-        raise ValueError(f"{name} must be a positive integer")
+def Freq_temporelle(time):
+    return fftshift(fftfreq(len(time), d=time[1] - time[0]))
 
 
-def _real(value, name, *, positive=False, nonnegative=False):
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, Real)
-        or not np.isfinite(value)
-    ):
-        raise ValueError(f"{name} must be a finite real number")
-    if positive and value <= 0:
-        raise ValueError(f"{name} must be positive")
-    if nonnegative and value < 0:
-        raise ValueError(f"{name} must be nonnegative")
+def Phase(pulse):
+    phi = np.unwrap(np.angle(pulse))  # Récupère la phase continue du signal
+    phi = (
+        phi - phi[int(len(phi) / 2)]
+    )  # Centre la phase autour de 0 au milieu du signal
+    return phi
 
 
-@dataclass(frozen=True)
-class Sampling:
-    """Uniform periodic grid, with a sample at T=0 and no repeated endpoint."""
-
-    points: int
-    dt_s: float
-
-    def __post_init__(self):
-        _positive_int(self.points, "points")
-        if self.points < 8:
-            raise ValueError("points must be at least 8")
-        _real(self.dt_s, "dt_s", positive=True)
-
-    @property
-    def times_s(self):
-        return (np.arange(self.points) - self.points // 2) * self.dt_s
-
-    @property
-    def frequencies_hz(self):
-        """Ascending optical frequency offsets, matching the positive FFT."""
-        return np.fft.fftshift(np.fft.fftfreq(self.points, self.dt_s))
+def Chirp(time, pulse):
+    phi = Phase(pulse)  # Calcul de la phase continue centrée
+    dphi = np.diff(phi, prepend=phi[0] - (phi[1] - phi[0]))
+    # Derivee de la phase par differences finies
+    dt = np.diff(time, prepend=time[0] - (time[1] - time[0]))
+    # Derivee du temps par differences finies
+    return -1.0 / (2 * np.pi) * dphi / dt
+    # Chirp = - 1/(2pi) * d(phi)/dt Frequence instantanee = derivee de phase / temps
 
 
-@dataclass(frozen=True)
-class Fiber:
-    """Constant coefficients; loss is POWER attenuation in dB per metre."""
+class Configuration_Simulation:
+    def __init__(self, N, dt):
+        self.nb_de_points = N
+        # Nbre total de points échantillonnes dans le domaine temporel
+        self.pas_temp = dt
+        # Pas d’echantillonnage temporel (dt)
+        t = np.arange(N) * dt
+        self.t = t - np.mean(t)
+        self.tmin = self.t[0]
+        # Temps minimal (negatif)
+        self.tmax = self.t[-1]  # Temps maximal (positif)
+        self.f = Freq_temporelle(self.t)
+        # Calcule l’axe frequentiel associe au vecteur temporel centre
+        self.fmin = self.f[0]  # Frequence minimale
+        self.fmax = self.f[-1]  # Frequence maximale
+        self.pas_freq = (
+            self.f[1] - self.f[0]
+        )  # Pas d’echantillonnage frequentiel (delta f) NB : constant si dt est constant
 
-    length_m: float
-    beta2_s2_per_m: float
-    gamma_per_w_m: float
-    loss_db_per_m: float = 0.0
-
-    def __post_init__(self):
-        _real(self.length_m, "length_m", positive=True)
-        _real(self.beta2_s2_per_m, "beta2_s2_per_m")
-        _real(self.gamma_per_w_m, "gamma_per_w_m")
-        _real(self.loss_db_per_m, "loss_db_per_m", nonnegative=True)
-
-    @property
-    def power_loss_per_m(self):
-        return self.loss_db_per_m * np.log(10.0) / 10.0
-
-
-@dataclass
-class Propagation:
-    """Selected distances and complex fields, shaped (saved_states, points)."""
-
-    positions_m: np.ndarray
-    fields: np.ndarray
-
-
-def _field_array(field, sampling):
-    try:
-        array = np.asarray(field, dtype=np.complex128)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("field must be a rectangular numeric array") from exc
-    if (
-        array.ndim < 1
-        or array.shape[-1] != sampling.points
-        or not np.all(np.isfinite(array))
-    ):
-        raise ValueError(
-            "field must be finite and have sampling.points on its last axis"
-        )
-    return array
+    def afficher_config(self):
+        print("Parametres de la configuration :")
+        print(f"Nombre de points = {self.nb_de_points}")
+        print(f"Temps de depart, tmin = {self.tmin * 1e12}ps")
+        print(f"Temps d'arret, tmax = {self.tmax * 1e12}ps")
+        print(f"Resolution temporelle, dt = {self.pas_temp * 1e12}ps")
+        print("\n")
+        print(f"Frequence de depart = {self.fmin / 1e12}THz")
+        print(f"Frequence d'arret = {self.fmax / 1e12}THz")
+        print(f"Resolution frequentielle = {self.pas_freq / 1e6}MHz")
 
 
-def spectrum(field, sampling):
-    """Positive optical FFT along the last axis; units sqrt(W)*s.
-
-    Accepts one field or a batch (..., points). Leading axes are preserved.
-    Squared modulus is energy spectral density in J/Hz.
-    """
-    array = _field_array(field, sampling)
-    return np.fft.fftshift(
-        np.fft.ifft(np.fft.ifftshift(array, axes=-1), axis=-1), axes=-1
-    ) * (sampling.points * sampling.dt_s)
+def Puissance(amplitude):
+    return np.abs(amplitude) ** 2
 
 
-def from_spectrum(spectral_field, sampling):
-    """Inverse of spectrum; accepts batches along leading axes."""
-    array = _field_array(spectral_field, sampling)
-    return np.fft.fftshift(
-        np.fft.fft(np.fft.ifftshift(array, axes=-1), axis=-1), axes=-1
-    ) / (sampling.points * sampling.dt_s)
+def Energie(time_or_frequency, amplitude):
+    # Integrale de la puissance par methode des trapezes
+    return np.trapezoid(Puissance(amplitude), time_or_frequency)
 
 
-def pulse_energy_j(field, sampling):
-    """Periodic-grid energy: dt*sum(|A|²); scalar or leading-axis array.
-
-    Exact discrete Parseval is possible on this grid; truncation and aliasing
-    errors relative to the continuous problem are not estimated here.
-    """
-    array = _field_array(field, sampling)
-    energy = sampling.dt_s * np.sum(np.abs(array) ** 2, axis=-1)
-    return float(energy) if energy.ndim == 0 else energy
-
-
-def _pulse_parameters(
-    sampling, t0_s, peak_power_w, chirp, offset_s, frequency_shift_hz
-):
-    _real(t0_s, "t0_s", positive=True)
-    _real(peak_power_w, "peak_power_w", nonnegative=True)
-    _real(chirp, "chirp")
-    _real(offset_s, "offset_s")
-    _real(frequency_shift_hz, "frequency_shift_hz")
-    if abs(frequency_shift_hz) >= 0.5 / sampling.dt_s:
-        raise ValueError(
-            "frequency_shift_hz must be strictly inside the Nyquist interval"
-        )
-
-
-def gaussian_pulse(
-    sampling, t0_s, peak_power_w, chirp=0, offset_s=0, frequency_shift_hz=0, order=1
-):
-    """Generate sqrt(P0)*exp[-(1+i*C)*x**(2*order)/2] with x=(T-offset)/T0.
-
-    A frequency shift multiplies by exp(-i*2*pi*f0*T), giving +f0 on the
-    optical spectral axis. Order is a positive integer; for order>1 the
-    phase follows the same power as the super-Gaussian envelope, as in the
-    TIPE function. Width and frequency resolution remain separate inputs.
-    """
-    _pulse_parameters(sampling, t0_s, peak_power_w, chirp, offset_s, frequency_shift_hz)
-    _positive_int(order, "order")
-    t = sampling.times_s
-    x = (t - offset_s) / t0_s
-    # Remote tails of a high-order super-Gaussian can overflow before exp
-    # underflows. Leave their field exactly zero instead of evaluating inf*i.
-    with np.errstate(over="ignore"):
-        shape = np.abs(x) ** (2 * order)
-    envelope = np.exp(-shape / 2)
-    active = envelope > 0
-    field = np.zeros(sampling.points, dtype=np.complex128)
-    phase = -chirp * shape[active] / 2 - 2 * np.pi * frequency_shift_hz * t[active]
-    field[active] = np.sqrt(peak_power_w) * envelope[active] * np.exp(1j * phase)
-    return field
-
-
-def sech_pulse(sampling, t0_s, peak_power_w, chirp=0, offset_s=0, frequency_shift_hz=0):
-    """Generate a sech envelope with quadratic chirp and optical shift +f0."""
-    _pulse_parameters(sampling, t0_s, peak_power_w, chirp, offset_s, frequency_shift_hz)
-    t = sampling.times_s
-    x = (t - offset_s) / t0_s
-    tail = np.exp(-np.abs(x))
-    envelope = 2 * tail / (1 + tail * tail)
-    active = envelope > 0
-    field = np.zeros(sampling.points, dtype=np.complex128)
-    phase = -chirp * x[active] ** 2 / 2 - 2 * np.pi * frequency_shift_hz * t[active]
-    field[active] = np.sqrt(peak_power_w) * envelope[active] * np.exp(1j * phase)
-    return field
-
-
-def gaussian_dispersion_exact(
-    sampling, t0_s, peak_power_w, chirp, beta2_s2_per_m, length_m
-):
-    """Closed-form dispersed centered Gaussian (no Kerr or loss).
-
-    Includes initial chirp C: q0=T0²/(1+i*C), q=q0-i*beta2*L.
-    The initial field equals gaussian_pulse(..., chirp=C, order=1).
-    This reference is evaluated directly without a Fourier propagator.
-    """
-    _pulse_parameters(sampling, t0_s, peak_power_w, chirp, 0, 0)
-    _real(beta2_s2_per_m, "beta2_s2_per_m")
-    _real(length_m, "length_m", nonnegative=True)
-    q0 = t0_s**2 / (1 + 1j * chirp)
-    q = q0 - 1j * beta2_s2_per_m * length_m
+def Impulsion_Gaussienne(t, amplitude, duree, offset, chirp, ordre):
+    assert 1 <= ordre
     return (
-        np.sqrt(peak_power_w)
-        * np.sqrt(q0 / q)
-        * np.exp(-(sampling.times_s**2) / (2 * q))
+        amplitude
+        * np.exp(
+            -(1 + 1j * chirp) / 2 * ((t - offset) / (duree)) ** (2 * np.floor(ordre))
+        )
+        * (1 + 0j)
     )
 
 
-def soliton_exact(sampling, t0_s, fiber, z_m):
-    """Fundamental soliton, including global phase; scalar or 1D distances.
-
-    Requires beta2<0, gamma>0 and zero loss. P0=|beta2|/(gamma*T0²).
-    Returns (points,) for scalar z, or (len(z), points) for a vector of z.
-    """
-    _real(t0_s, "t0_s", positive=True)
-    if (
-        fiber.beta2_s2_per_m >= 0
-        or fiber.gamma_per_w_m <= 0
-        or fiber.loss_db_per_m != 0
-    ):
-        raise ValueError("fundamental soliton requires beta2<0, gamma>0 and zero loss")
-    z = np.asarray(z_m)
-    if (
-        z.dtype.kind not in "iuf"
-        or z.ndim > 1
-        or not np.all(np.isfinite(z))
-        or np.any(z < 0)
-    ):
-        raise ValueError("z_m must be a finite nonnegative scalar or 1D distance array")
-    peak = abs(fiber.beta2_s2_per_m) / (fiber.gamma_per_w_m * t0_s**2)
-    initial = sech_pulse(sampling, t0_s, peak)
-    return initial * np.exp(1j * fiber.gamma_per_w_m * peak * z[..., None] / 2)
-
-
-def instantaneous_frequency_hz(fields, sampling, power_threshold=1e-3):
-    """Return -d(arg A)/dT/(2*pi), using centered differences on valid regions.
-
-    Accepts (..., points). Power below threshold times each row's peak is
-    masked as NaN, as are its immediate differentiation neighbours and the
-    two endpoints. Unwrapping is confined to contiguous valid intervals;
-    all-zero rows yield all NaN. Phase increments must still be resolved
-    by the sampling: unwrap cannot recover an aliased frequency.
-    """
-    _real(power_threshold, "power_threshold", nonnegative=True)
-    if power_threshold >= 1:
-        raise ValueError("power_threshold must be less than 1")
-    array = _field_array(fields, sampling)
-    rows = array.reshape((-1, sampling.points))
-    output = np.full(rows.shape, np.nan)
-    for row_index, row in enumerate(rows):
-        power = np.abs(row) ** 2
-        peak = np.max(power)
-        if peak == 0:
-            continue
-        valid = power > power_threshold * peak
-        transitions = np.diff(np.r_[False, valid, False].astype(np.int8))
-        starts = np.flatnonzero(transitions == 1)
-        stops = np.flatnonzero(transitions == -1)
-        for start, stop in zip(starts, stops):
-            if stop - start < 3:
-                continue
-            phase = np.unwrap(np.angle(row[start:stop]))
-            output[row_index, start + 1 : stop - 1] = -(phase[2:] - phase[:-2]) / (
-                4 * np.pi * sampling.dt_s
-            )
-    return output.reshape(array.shape)
-
-
-def propagate(field, sampling, fiber, steps, save_every=1):
-    """Propagate one finite field with first-order Lie splitting.
-
-    Copy the input. Save selected states including z=0 and the final step,
-    even when steps is not divisible by save_every. Saving fewer states
-    changes memory only, not integration accuracy. Uses periodic boundaries.
-    """
-    _positive_int(steps, "steps")
-    _positive_int(save_every, "save_every")
-    current = _field_array(field, sampling)
-    if current.ndim != 1:
-        raise ValueError("propagate expects one 1D field")
-    current = current.copy()
-    saved_steps = np.arange(0, steps + 1, save_every, dtype=int)
-    if saved_steps[-1] != steps:
-        saved_steps = np.append(saved_steps, steps)
-    fields = np.empty((len(saved_steps), sampling.points), dtype=np.complex128)
-    fields[0] = current
-    dz = fiber.length_m / steps
-    omega = 2 * np.pi * sampling.frequencies_hz
-    linear = np.exp(
-        (1j * fiber.beta2_s2_per_m * omega**2 / 2 - fiber.power_loss_per_m / 2) * dz
+def Impulsion_sech(temps, amplitude, duree, decalage, chirp):
+    return (
+        amplitude
+        / np.cosh((temps - decalage) / duree)
+        * np.exp(-(1j * chirp) / 2 * ((temps - decalage) / duree) ** 2)
+        * (1 + 0j)
     )
-    next_saved = 1
-    for step in range(1, steps + 1):
-        with np.errstate(over="raise", invalid="raise"):
-            current *= np.exp(1j * fiber.gamma_per_w_m * np.abs(current) ** 2 * dz)
-            current = from_spectrum(spectrum(current, sampling) * linear, sampling)
-        if not np.all(np.isfinite(current)):
-            raise FloatingPointError("nonfinite field during propagation")
-        if next_saved < len(saved_steps) and step == saved_steps[next_saved]:
-            fields[next_saved] = current
-            next_saved += 1
-    return Propagation(saved_steps * dz, fields)
+
+
+# Renvoie le spectre complexe d'une impulsion temporelle
+def Spectre_depuis_Impulsion(temps, amplitude_impulsion):
+    energie_impulsion = Energie(temps, amplitude_impulsion)
+    # Energie dans le domaine temporel
+    frequence = Freq_temporelle(temps)
+    # Calcule l'axe fréquentiel centré correspondant
+    dt = temps[1] - temps[0]  # Pas temporel
+    # Applique la FFT centree et normalise par le pas temporel (conservation de l'énergie)
+    amplitude_spectre = fftshift(fft(amplitude_impulsion)) * dt
+    energie_spectre = Energie(frequence, amplitude_spectre)
+    # Calcule l'energie dans le domaine de Fourier
+    # Verifie la conservation de l'énergie
+    erreur = np.abs((energie_impulsion / energie_spectre - 1))
+    if erreur > 1e-3:
+        print(f"Erreur énergétique dans Spectre_depuis_Impulsion : {erreur:.2e}")
+    return amplitude_spectre
+
+
+# Renvoie l'axe temporel associe à un axe frequentiel donné
+def Temps_depuis_Frequences(frequence):
+    # fftfreq donne l'axe temporel associe a un axe de frequence, fftshift centre l'axe autour de 0
+    return fftshift(fftfreq(len(frequence), d=frequence[1] - frequence[0]))
+
+
+# Reconstruit une impulsion temporelle a partir de son spectre complexe
+def Impulsion_depuis_Spectre(frequence, amplitude_spectre):
+    energie_spectre = Energie(frequence, amplitude_spectre)
+    # Calcule l'energie dans le domaine fréquentiel
+    temps = Temps_depuis_Frequences(frequence)
+    # Calcule l'axe temporel associe (centre)
+    dt = temps[1] - temps[0]
+    # Pas temporel utilisé pour la normalisation
+
+    # Applique la transformee de Fourier inverse (ifft) en réordonnant le spectre via ifftshift, puis renormalise l'impulsion
+    impulsion = ifft(ifftshift(amplitude_spectre)) / dt
+    energie_impulsion = Energie(temps, impulsion)
+    # Energie (domaine temporel)
+
+    # Conservation de l'énergie
+    erreur = np.abs((energie_impulsion / energie_spectre - 1))
+    if erreur > 1e-3:
+        print(f"Erreur energetique dans Impulsion_depuis_Spectre : {erreur:.2e}")
+    return impulsion
+
+
+# Genere un spectre gaussien a partir d'une impulsion gaussienne temporelle
+def Spectre_Gaussien(frequence, amplitude, largeur_spectrale):
+    temps = Temps_depuis_Frequences(frequence)
+    # Recupere l'axe temporel associe a l'axe frequentiel
+    largeur_temporelle = 1 / largeur_spectrale
+    impulsion_gaussienne = Impulsion_Gaussienne(
+        temps, amplitude, largeur_temporelle, 0, 0, 1
+    )
+    return Spectre_depuis_Impulsion(temps, impulsion_gaussienne)
+
+
+# Classe contenant les parametres de la fibre optique
+class Param_Fibre:
+    def __init__(self, npas, longueur, gamma, beta2, alpha_dB_par_m):
+        self.npas = npas
+        # Nombre de pas
+        self.ntraces = self.npas + 1
+        # Nbre total d'etats calcules (incluant l'entree)
+        self.longueur = longueur
+        # Longueur totale de la fibre [m]
+        self.dz = longueur / npas
+        # Pas elementaire [m]
+        self.positions_z = np.linspace(
+            0, longueur, self.ntraces
+        )  # Positions le long de la fibre [m]
+        self.gamma = gamma
+        # Coefficient de non-linearite [1/W/m]
+        self.beta2 = beta2
+        # Coefficient de dispersion [s²/m]
+        self.alpha_dB_par_m = alpha_dB_par_m
+        # Attenuation en dB/m
+        self.alpha_Np_par_m = alpha_dB_par_m * np.log(10) / 10
+        # Conversion en Np/m (plus pratique pour les calculs)
+
+
+# Methode Split-Step Fourier
+def SSFM(fibre, sim, impulsion):
+    impulsion = np.array(impulsion, dtype=complex, copy=True)
+    # Initialisation des matrices : chaque ligne stocke l'impulsion a un pas de propagation z donne.
+    matrice_impulsions = np.zeros((fibre.npas + 1, sim.nb_de_points), dtype=complex)
+    matrice_spectres = np.copy(matrice_impulsions)
+    # Matrice parallele pour stocker les spectres correspondants
+
+    # Etat initial de l’impulsion (z = 0)
+    matrice_impulsions[0, :] = impulsion
+    matrice_spectres[0, :] = Spectre_depuis_Impulsion(sim.t, impulsion)
+
+    # Terme lineaire : effet de dispersion + pertes lineaires dans le domaine fréquentiel
+    effet_dispersion_et_perte = np.exp(
+        (1j * fibre.beta2 / 2 * (2 * np.pi * sim.f) ** 2 - fibre.alpha_Np_par_m / 2)
+        * fibre.dz
+    )
+
+    # Terme non lineaire : effet Kerr dans le domaine temporel (phase dependante de la puissance)
+    effet_nonlineaire = 1j * fibre.gamma * fibre.dz
+
+    # Propagation le long de la fibre
+    for n in range(fibre.npas):
+        # Application de l'effet non lineaire : phase instantanee proportionnelle a la puissance
+        impulsion *= np.exp(effet_nonlineaire * Puissance(impulsion))
+        # Passage au domaine frequentiel pour appliquer l’effet de dispersion + pertes
+        spectre = Spectre_depuis_Impulsion(sim.t, impulsion) * effet_dispersion_et_perte
+        # Retour dans le domaine temporel
+        impulsion = Impulsion_depuis_Spectre(sim.f, spectre)
+        # Stockage des resultats
+        matrice_impulsions[n + 1, :] = impulsion
+        matrice_spectres[n + 1, :] = spectre
+    return matrice_impulsions, matrice_spectres
