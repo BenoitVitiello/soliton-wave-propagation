@@ -1,0 +1,32 @@
+{
+  "description": "Physical parameters from the TIPE appendix with explicit sampling and convergence grids.",
+  "gaussian": {
+    "points": 16384,
+    "dt_s": 2e-13,
+    "t0_s": 1.28e-11,
+    "peak_power_w": 1.0,
+    "chirp": 1.0,
+    "length_m": 1000.0,
+    "beta2_s2_per_m": 1e-24,
+    "gamma_per_w_m": 0.1,
+    "loss_db_per_m": 0.0002,
+    "steps": 4096,
+    "save_every": 64,
+    "convergence_steps": [512, 1024, 2048, 4096],
+    "reference_steps": 8192
+  },
+  "soliton": {
+    "points": 2048,
+    "dt_s": 4e-13,
+    "t0_s": 1.28e-11,
+    "beta2_s2_per_m": -1e-25,
+    "gamma_per_w_m": 0.01,
+    "loss_db_per_m": 0.0,
+    "length_dispersion_units": 2.356194490192345,
+    "steps": 1024,
+    "save_every": 16,
+    "convergence_steps": [32, 64, 128, 256, 512, 1024]
+  },
+  "isolated": {"points": 8192, "dt_s": 2e-13, "steps": 256},
+  "display": {"floor_db": -60.0, "chirp_power_threshold": 0.001}
+}
